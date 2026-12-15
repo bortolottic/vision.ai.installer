@@ -57,7 +57,7 @@ inferência e regras). Para funcionar com folga:
 | **9080** | Endereço da plataforma no navegador |
 | 8189/UDP | WebRTC — vídeo ao vivo chega ao navegador por aqui |
 | 3433 | Banco de dados TimescaleDB (publicado só para inspeção; pode ser fechado) |
-| 443 | HTTPS, quando a instalação é feita com `--ssl` |
+| 443 | HTTPS, depois que um certificado é instalado pela tela |
 
 Para verificar se uma porta está ocupada (Linux, macOS ou WSL2):
 
@@ -116,6 +116,9 @@ swarm pode ser ignorado.
 ```bash
 curl -fsSL https://raw.githubusercontent.com/bortolottic/vision.ai.installer/refs/heads/main/install.sh | bash
 ```
+
+Na primeira instalação ele **pergunta o administrador**: nome de acesso (padrão
+`admin`), e-mail e senha. Veja [Primeiro acesso](#passo-1--primeiro-acesso-o-administrador).
 
 Aguarde até aparecer:
 
@@ -217,13 +220,27 @@ docker service ls
 
 ## Depois de instalar
 
-### Passo 1 — Acesse a plataforma
+### Passo 1 — Primeiro acesso: o administrador
+
+Acesse:
 
 ```
 http://<endereço-da-máquina>:9080
 ```
 
-No próprio computador, use `http://localhost:9080`.
+No próprio computador, use `http://localhost:9080`. Entre com o administrador
+que você definiu durante a instalação.
+
+- **Instalação automatizada, sem perguntas:**
+  ```bash
+  curl -fsSL https://raw.githubusercontent.com/bortolottic/vision.ai.installer/refs/heads/main/install.sh \
+    | bash -s -- --admin-user admin --admin-email ti@empresa.com --admin-password 'senha-forte'
+  ```
+- **Sem terminal e sem `--admin-password`:** a senha é gerada e aparece no fim
+  do deploy, num quadro **PRIMEIRO ACESSO**. Anote e troque no primeiro acesso.
+- Os valores ficam em `VISION_ADMIN_NAME`, `VISION_ADMIN_EMAIL` e
+  `VISION_ADMIN_PASSWORD` no `.env.production` e **só valem com o banco vazio**.
+  Depois disso são ignorados, e a senha se troca pela tela.
 
 ### Passo 2 — Os segredos já foram gerados para você
 
@@ -306,12 +323,16 @@ Para a inferência e o treino usarem uma placa NVIDIA:
    ```
 2. No `/etc/docker/daemon.json` do nó de GPU, anuncie o recurso e reinicie o Docker:
    ```json
-   { "default-runtime": "nvidia", "node-generic-resources": [ "NVIDIA-GPU=0" ] }
+   { "default-runtime": "nvidia", "node-generic-resources": [ "NVIDIA-GPU=GPU-<uuid>" ] }
    ```
+   O UUID sai de `nvidia-smi --query-gpu=uuid --format=csv,noheader` — um número ali é
+   lido como **quantidade**, e `=0` seria nenhuma placa.
 3. Suba com `--gpu` a partir da pasta de instalação:
    ```bash
-   cd /tmp/vision-ai/vision-ai && . deploy/deploy.sh --gpu vision-ai .env.production
+   cd /tmp/vision-ai/vision-ai && bash deploy/deploy.sh --gpu vision-ai .env.production
    ```
+   O `--gpu` fica gravado: as atualizações e os próximos deploys o mantêm
+   (`--no-gpu` desfaz).
 
 Com duas placas, aponte `VISION_TRAINER_DEVICE=cuda:1` no `.env.production` para
 o treino não roubar quadro da inferência.
@@ -320,26 +341,96 @@ o treino não roubar quadro da inferência.
 
 ## Instalação com HTTPS
 
-O deploy padrão sobe em HTTP na porta 9080. Para publicar com certificado:
+O deploy sobe em HTTP na porta 9080 e já publica a 443. Para ligar o HTTPS, entre
+como master em **Configurações → Certificado** e envie o `.pfx` (com a senha) ou o par
+PEM. O nginx aplica em segundos, **sem novo deploy**. Depois de conferir
+`https://<host>/`, ligue **Forçar HTTPS** na mesma tela e ajuste `VISION_PUBLIC_URL`
+para `https://…` no `.env.production`.
+
+Pela linha de comando, no servidor (mesmo efeito):
 
 ```bash
 cd /tmp/vision-ai/vision-ai
 ./deploy/scripts/prepare-ssl.sh /caminho/do/certificado.pfx
-. deploy/deploy.sh --ssl vision-ai .env.production
 ```
 
-A plataforma passa a atender em `https://<host>/` (porta 443); a 9080 redireciona
-para HTTPS.
+> **Atualizando de uma versão que usava `--ssl`:** o nginx não lê mais os Docker
+> Secrets do certificado. Depois de atualizar, instale o certificado de novo
+> (pela tela ou com o `prepare-ssl.sh` acima) e religue **Forçar HTTPS**. Até
+> lá, a plataforma atende só em HTTP. Detalhes no
+> [manual, Operação → HTTPS](https://bortolottic.github.io/vision.ai.installer/pt/operacao#https).
+
+---
+
+## E-mail (SMTP)
+
+Para ligar o "esqueci a senha", o convite de usuário e o pedido de acesso pela
+tela de login, configure o servidor de e-mail em **Configurações → E-mail**,
+com envio de teste antes de salvar. Também funciona pelas variáveis
+`VISION_SMTP_*` do `.env.production`, e o que for salvo pela tela vale no lugar
+delas.
+
+---
+
+## Nó só de inferência (ex.: NVIDIA GB10)
+
+> A partir da **v1.0.1**. O servidor e o nó precisam ser **Linux com Docker
+> Engine**: o Docker Desktop (Windows e macOS) não participa de um Swarm com
+> várias máquinas.
+
+A inferência pode rodar em outra máquina — uma GB10/DGX Spark, por exemplo —
+enquanto banco, filas, interface e regras ficam no servidor principal (Linux).
+
+1. No **servidor principal**, gere o comando de entrada:
+   ```bash
+   cd /tmp/vision-ai/vision-ai && ./deploy/scripts/add-inference-node.sh token
+   ```
+2. No **nó de inferência** (driver NVIDIA e NVIDIA Container Toolkit instalados), rode o
+   comando que ele imprimiu:
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/bortolottic/vision.ai.installer/refs/heads/main/install.sh \
+     | bash -s -- --role inference --manager <ip-do-servidor> --token <token>
+   ```
+   Máquina **sem placa NVIDIA** (x86_64): acrescente `--cpu` no fim.
+3. De volta ao **servidor principal**, marque o nó e refaça o deploy:
+   ```bash
+   ./deploy/scripts/add-inference-node.sh label <nome-do-nó>
+   ./deploy_production.sh
+   ```
+
+Entre as máquinas libere 2377/tcp, 7946/tcp+udp, 4789/udp e o protocolo ESP (IP 50) —
+a rede do cluster é criptografada. Por padrão o nó assume os pipelines do pool
+`default` e o servidor vira reserva; quem está com cada pipeline aparece em
+**IA → Cluster**.
+
+Como a distribuição funciona, as variáveis de configuração, exemplos (só os
+modelos pesados na GB10, por exemplo) e solução de problemas:
+[manual, Cluster de inferência](https://bortolottic.github.io/vision.ai.installer/pt/cluster).
+
+---
+
+## Atualizar
+
+No servidor principal, rode o mesmo comando da instalação:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/bortolottic/vision.ai.installer/refs/heads/main/install.sh | bash
+```
+
+O `.env.production` existente (segredos e ajustes) é mantido, e só a versão das
+imagens muda. Como `/tmp` costuma ser limpo quando a máquina reinicia, cada deploy
+guarda uma cópia em `~/.vision-ai/vision-ai.env.production`, e o instalador a usa se a
+pasta não existir mais. Os nós de inferência são atualizados junto.
 
 ---
 
 ## Instalar uma versão específica
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/bortolottic/vision.ai.installer/refs/heads/main/install.sh | bash -s V1.0.0.0
+curl -fsSL https://raw.githubusercontent.com/bortolottic/vision.ai.installer/refs/heads/main/install.sh | bash -s v1.0.1
 ```
 
-Troque `V1.0.0.0` pela versão desejada. Todas estão na página de
+Troque `v1.0.1` pela versão desejada. Todas estão na página de
 [Releases](https://github.com/bortolottic/vision.ai.installer/releases).
 
 ---
@@ -349,7 +440,8 @@ Troque `V1.0.0.0` pela versão desejada. Todas estão na página de
 1. **Detecção de versão** — consulta a API do GitHub (`/releases/latest`) se
    nenhuma versão for informada.
 2. **Download** — baixa `vision-ai-<versão>.tar.gz` dos releases deste repositório.
-3. **Extração** — descompacta em `/tmp/vision-ai`.
+3. **Extração** — descompacta em `/tmp/vision-ai`, preservando o `.env.production`
+   de uma instalação existente.
 4. **Deploy** — roda `deploy_production.sh`, que chama `deploy/deploy.sh` com a
    stack `vision-ai` e o `.env.production`. Esse script: gera os segredos de uma
    instalação nova (`bootstrap-secrets.sh`), valida as variáveis obrigatórias e
@@ -388,6 +480,7 @@ oficiais: `timescale/timescaledb`, `redis`, `rabbitmq`, `quay.io/minio/minio` e
 | Serviço em `0/1` com erro de porta | Porta ocupada | Veja [Portas](#portas-que-precisam-estar-livres) e libere |
 | Serviço reiniciando sem parar | Memória insuficiente | 8 GB de RAM no mínimo |
 | Vídeo ao vivo não abre em servidor | `VISION_WEBRTC_HOST` vazio | Ajuste-o no `.env.production` e suba de novo |
+| `já existe um banco do Vision.AI nesta máquina, mas o .env.production...` | O arquivo com os segredos foi apagado | Restaure o seu backup no caminho indicado e rode de novo |
 | GPU ignorada mesmo com `--gpu` | Toolkit/daemon não configurados | Veja [Rodar na GPU](#rodar-na-gpu) |
 | Docker Desktop não inicia (Windows) | Virtualização desativada na BIOS | Ative VT-x/AMD-V na BIOS |
 
