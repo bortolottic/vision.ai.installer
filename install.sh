@@ -150,6 +150,8 @@ if [ -n "$ENV_ANTERIOR" ]; then
           sub(/[ \t]+#.*$/, "", v); sub(/[ \t]+$/, "", v)
           if (v ~ /[ \t]/ && v !~ /["$`\\]/) v = "\"" v "\""
         }
+        # A v1.0.1 saiu com uma conta inexistente: vale a do pacote novo.
+        if (nome == "DOCKERHUB_USERNAME" && v == "bortolottic") next
         valor[nome] = nome "=" v
       }
       next
